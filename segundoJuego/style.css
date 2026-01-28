@@ -1,0 +1,87 @@
+body {
+    margin: 0;
+    overflow: hidden;
+    font-family: 'Comic Sans MS', cursive, sans-serif;
+    color: #fff;
+    text-shadow: 2px 2px 4px rgba(0,0,0,0.5);
+}
+
+#game-ui {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    padding: 20px;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    pointer-events: none; /* Permite click-through al canvas */
+}
+
+#game-ui > * {
+    pointer-events: all; /* Hace que los elementos dentro de game-ui sean interactivos */
+    margin-bottom: 10px;
+}
+
+h1 {
+    font-size: 3em;
+    color: #FFD700; /* Oro */
+    margin: 0;
+}
+
+#score {
+    font-size: 2em;
+    color: #ADFF2F; /* Verde amarillento */
+}
+
+#reset-button {
+    padding: 15px 30px;
+    font-size: 1.5em;
+    background-color: #4CAF50; /* Verde */
+    color: white;
+    border: none;
+    border-radius: 10px;
+    cursor: pointer;
+    transition: background-color 0.3s ease;
+}
+
+#reset-button:hover {
+    background-color: #45a049;
+}
+
+canvas {
+    display: block;
+}
+
+/* Estilos de la pantalla de carga */
+#loading-screen {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background-color: rgba(0, 0, 0, 0.8);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    color: white;
+    font-size: 2em;
+    z-index: 100;
+}
+
+.loader {
+    border: 8px solid #f3f3f3; /* Light grey */
+    border-top: 8px solid #3498db; /* Blue */
+    border-radius: 50%;
+    width: 60px;
+    height: 60px;
+    animation: spin 2s linear infinite;
+    margin-top: 20px;
+}
+
+@keyframes spin {
+    0% { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
+}

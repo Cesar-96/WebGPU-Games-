@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Suma Aventuras con WebGPU</title>
+    <style>
+        body { margin: 0; font-family: 'Comic Sans MS', cursive; background: #f0f8ff; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; overflow: hidden; }
+        canvas { border-radius: 20px; box-shadow: 0 10px 30px rgba(0,0,0,0.2); background: #000; }
+        #ui { position: absolute; text-align: center; color: white; text-shadow: 2px 2px 4px #000; pointer-events: none; }
+        h1 { font-size: 3rem; margin-bottom: 10px; }
+        .options { position: absolute; bottom: 50px; display: flex; gap: 20px; pointer-events: all; }
+        button { padding: 15px 30px; font-size: 2rem; cursor: pointer; border: none; border-radius: 15px; background: #ffcc00; transition: transform 0.2s; }
+        button:hover { transform: scale(1.1); }
+    </style>
+</head>
+<body>
+
+    <div id="ui">
+        <h1 id="question">Cargando...</h1>
+    </div>
+
+    <canvas id="gpuCanvas" width="800" height="600"></canvas>
+
+    <div class="options" id="buttons"></div>
+
+    <script type="module">
+        async function init() {
+            if (!navigator.gpu) {
+                alert("WebGPU no es compatible con tu navegador.");
+                return;
+            }
+
+            const adapter = await navigator.gpu.requestAdapter();
+            const device = await adapter.requestDevice();
+            const canvas = document.getElementById('gpuCanvas');
+            const context = canvas.getContext('webgpu');
+
+            const format = navigator.gpu.getPreferredCanvasFormat();
+            context.configure({ device, format, alphaMode: 'premultiplied' });
+
+            // WGSL Shader: Un fondo animado simple que cambia de color cuando aciertan
+            const shaderModule = device.createShaderModule({
+                code: `
+                struct Uniforms { color: vec4f };
+                @group(0) @binding(0) var<uniform> uniforms : Uniforms;
+
+                @vertex
+                fn vs_main(@builtin(vertex_index) idx : u32) -> @builtin(position) vec4f {
+                    var pos = array<vec2f, 3>(
+                        vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0)
+                    );
+                    return vec4f(pos[idx], 0.0, 1.0);
+                }
+
+                @fragment
+                fn fs_main() -> @location(0) vec4f {
+                    return uniforms.color;
+                }
+                `
+            });
+
+            const pipeline = device.createRenderPipeline({
+                layout: 'auto',
+                vertex: { module: shaderModule, entryPoint: 'vs_main' },
+                fragment: { module: shaderModule, entryPoint: 'fs_main', targets: [{ format }] }
+            });
+
+            // Lógica del Juego
+            let a, b, correct;
+            const uniformBuffer = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+            
+            function nextLevel(isCorrect = true) {
+                a = Math.floor(Math.random() * 5) + 1;
+                b = Math.floor(Math.random() * 4) + 1;
+                correct = a + b;
+
+                document.getElementById('question').innerText = `${a} + ${b} = ?`;
+                
+                const color = isCorrect ? new Float32Array([0.2, 0.8, 0.2, 1.0]) : new Float32Array([0.8, 0.2, 0.2, 1.0]);
+                device.queue.writeBuffer(uniformBuffer, 0, color);
+
+                const btns = document.getElementById('buttons');
+                btns.innerHTML = '';
+                
+                let choices = [correct, correct + 1, Math.max(0, correct - 1)];
+                choices.sort(() => Math.random() - 0.5);
+
+                choices.forEach(val => {
+                    const btn = document.createElement('button');
+                    btn.innerText = val;
+                    btn.onclick = () => {
+                        if (val === correct) {
+                            nextLevel(true);
+                        } else {
+                            alert("¡Casi! Intenta de nuevo");
+                            nextLevel(false);
+                        }
+                    };
+                    btns.appendChild(btn);
+                });
+            }
+
+            const bindGroup = device.createBindGroup({
+                layout: pipeline.getBindGroupLayout(0),
+                entries: [{ binding: 0, resource: { buffer: uniformBuffer } }]
+            });
+
+            function frame() {
+                const commandEncoder = device.createCommandEncoder();
+                const textureView = context.getCurrentTexture().createView();
+                const renderPass = commandEncoder.beginRenderPass({
+                    colorAttachments: [{ view: textureView, clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' }]
+                });
+
+                renderPass.setPipeline(pipeline);
+                renderPass.setBindGroup(0, bindGroup);
+                renderPass.draw(3);
+                renderPass.end();
+
+                device.queue.submit([commandEncoder.finish()]);
+                requestAnimationFrame(frame);
+            }
+
+            nextLevel();
+            requestAnimationFrame(frame);
+        }
+
+        init();
+    </script>
+</body>
+</html>

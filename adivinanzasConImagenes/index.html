@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>WebGPU: Juego de Pistas con Control de Volumen</title>
+    <style>
+        body { margin: 0; background: #1a1a1a; font-family: 'Arial Rounded MT Bold', sans-serif; overflow: hidden; color: white; }
+        canvas { display: block; width: 100vw; height: 100vh; position: absolute; z-index: -1; }
+        
+        #game-ui { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; width: 100vw; pointer-events: none; }
+        .score-board { position: absolute; top: 20px; right: 20px; font-size: 24px; background: #84bd00; padding: 10px 20px; border-radius: 50px; box-shadow: 0 4px 15px rgba(0,0,0,0.3); }
+        
+        /* Panel de Volumen */
+        .volume-panel { 
+            position: absolute; bottom: 20px; left: 20px; background: rgba(0, 0, 0, 0.7); 
+            padding: 15px; border-radius: 15px; pointer-events: auto; display: flex; flex-direction: column; gap: 10px;
+            font-size: 14px; border: 1px solid #84bd00;
+        }
+        .volume-panel input { cursor: pointer; accent-color: #84bd00; }
+
+        .clue-box { background: rgba(255, 255, 255, 0.9); color: #333; padding: 20px; border-radius: 20px; width: 450px; margin-bottom: 30px; box-shadow: 0 10px 25px rgba(0,0,0,0.4); text-align: center; }
+        .options-container { display: flex; gap: 20px; pointer-events: auto; }
+        .card-option { background: white; width: 180px; height: 220px; border-radius: 15px; display: flex; flex-direction: column; align-items: center; justify-content: space-around; cursor: pointer; transition: 0.2s; border: 5px solid transparent; }
+        .card-option:hover { transform: scale(1.05); box-shadow: 0 0 20px #84bd00; }
+        .card-option img { width: 120px; height: 120px; object-fit: contain; }
+        .card-option span { color: #333; font-size: 18px; font-weight: bold; }
+        .correct { border-color: #84bd00 !important; transform: scale(1.1); }
+        .wrong { border-color: #ff4444 !important; opacity: 0.5; }
+    </style>
+</head>
+<body>
+    <canvas id="gpuCanvas"></canvas>
+    
+    <div id="game-ui">
+        <div class="score-board">Puntos: <span id="score">0</span></div>
+        
+        <div class="clue-box">
+            <h3 style="color: #84bd00; margin: 0;">¿Quién es?</h3>
+            <ul id="clue-list" style="text-align: left; font-size: 18px;"></ul>
+        </div>
+        
+        <div class="options-container" id="options"></div>
+
+        <div class="volume-panel">
+            <label>Volumen Acierto</label>
+            <input type="range" id="volCorrecto" min="0" max="1" step="0.1" value="0.8"> <label>Volumen Error</label>
+            <input type="range" id="volError" min="0" max="1" step="0.1" value="0.2"> </div>
+        </div>
+    </div>
+
+    <script type="module">
+        // --- CONFIGURACIÓN DE AUDIO ---
+        const sndCorrecto = new Audio('acierto.mp3');
+        const sndError = new Audio('error.mp3');
+
+        // Ajuste manual por debajo del valor anterior
+        sndError.volume = 0.05; // Esto es el 5% del volumen original
+
+        // Escuchadores para los controles de volumen
+        document.getElementById('volCorrecto').addEventListener('input', (e) => {
+            sndCorrecto.volume = e.target.value;
+        });
+        document.getElementById('volError').addEventListener('input', (e) => {
+            sndError.volume = e.target.value;
+        });
+
+        // Base de datos del PDF "Juego de pistas 4"
+        const db = [
+            { r: "Rana", img: "animales/rana.jpg", p: ["Vive en el pantano", "Lengua larga y pegajosa", "Le gusta saltar"] },
+            { r: "Pavo", img: "animales/pavo.jpg", p: ["Vive en la granja", "Tiene un gran plumaje", "No tiene plumas en el cuello"] },
+            { r: "Serpiente", img: "animales/serpiente.jpg", p: ["No tiene patas", "Se arrastra", "Larga y angosta"] },
+            { r: "Mariposa", img: "animales/mariposa.jpg", p: ["Es un insecto", "Tiene bellas alas", "Hay de muchos colores"] },
+            { r: "Pulpo", img: "animales/pulpo.jpg", p: ["Vive en el mar", "Tiene 8 tentáculos", "Tiene una gran cabeza"] },
+            { r: "Oso perezoso", img: "animales/oso.jpg", p: ["Vive en la selva", "Le gusta dormir", "Se mueve muy lento"] }
+        ];
+
+        let score = 0;
+        let currentLevel = null;
+
+        // --- WEB GPU SETUP ---
+        const canvas = document.getElementById('gpuCanvas');
+        const adapter = await navigator.gpu.requestAdapter();
+        const device = await adapter.requestDevice();
+        const context = canvas.getContext('webgpu');
+        const format = navigator.gpu.getPreferredCanvasFormat();
+        context.configure({ device, format });
+
+        const shaderCode = `
+            @group(0) @binding(0) var<uniform> t : f32;
+            @vertex fn v(@builtin(vertex_index) i : u32) -> @builtin(position) vec4f {
+                var p = array<vec2f,4>(vec2f(-1,-1),vec2f(1,-1),vec2f(-1,1),vec2f(1,1));
+                return vec4f(p[i], 0, 1);
+            }
+            @fragment fn f(@builtin(position) p : vec4f) -> @location(0) vec4f {
+                let uv = p.xy / vec2f(1000, 800);
+                return vec4f(0.1, 0.2 + 0.05 * sin(t + uv.x * 5.0), 0.1, 1.0);
+            }
+        `;
+
+        const mod = device.createShaderModule({ code: shaderCode });
+        const pipe = device.createRenderPipeline({
+            layout: 'auto',
+            vertex: { module: mod, entryPoint: 'v' },
+            fragment: { module: mod, entryPoint: 'f', targets: [{ format }] },
+            primitive: { topology: 'triangle-strip' }
+        });
+        const buf = device.createBuffer({ size: 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        const bg = device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: buf } }] });
+
+        // --- LÓGICA DE JUEGO ---
+        function nextQuestion() {
+            currentLevel = db[Math.floor(Math.random() * db.length)];
+            document.getElementById('clue-list').innerHTML = currentLevel.p.map(p => `<li>${p}</li>`).join('');
+            
+            let options = [currentLevel];
+            while(options.length < 3) {
+                let random = db[Math.floor(Math.random() * db.length)];
+                if(!options.includes(random)) options.push(random);
+            }
+            options.sort(() => Math.random() - 0.5);
+
+            const container = document.getElementById('options');
+            container.innerHTML = "";
+            options.forEach(opt => {
+                const card = document.createElement('div');
+                card.className = "card-option";
+                card.innerHTML = `<img src="${opt.img}"><span>${opt.r}</span>`;
+                card.onclick = () => {
+                    if (opt.r === currentLevel.r) {
+                        card.classList.add('correct');
+                        sndCorrecto.currentTime = 0; // Reinicia para clics rápidos
+                        sndCorrecto.play().catch(e => console.log("Error audio:", e));
+                        score += 10;
+                        setTimeout(nextQuestion, 1000);
+                    } else {
+                        card.classList.add('wrong');
+                        sndError.currentTime = 0;
+                        sndError.play().catch(e => console.log("Error audio:", e));
+                        score = Math.max(0, score - 5);
+                    }
+                    document.getElementById('score').innerText = score;
+                };
+                container.appendChild(card);
+            });
+        }
+
+        function render(time) {
+            device.queue.writeBuffer(buf, 0, new Float32Array([time/1000]));
+            const enc = device.createCommandEncoder();
+            const pass = enc.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: 'clear', clearValue: [0,0,0,1], storeOp: 'store' }] });
+            pass.setPipeline(pipe); pass.setBindGroup(0, bg); pass.draw(4); pass.end();
+            device.queue.submit([enc.finish()]);
+            requestAnimationFrame(render);
+        }
+
+        nextQuestion();
+        requestAnimationFrame(render);
+    </script>
+</body>
+</html>

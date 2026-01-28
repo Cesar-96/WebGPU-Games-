@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>WebGPU: Juego de Pistas 4</title>
+    <style>
+        body { margin: 0; background: #222; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; overflow: hidden; color: white; }
+        canvas { display: block; width: 100vw; height: 100vh; }
+        #ui-layer {
+            position: absolute; top: 20px; left: 20px; right: 20px; bottom: 20px;
+            pointer-events: none; display: flex; flex-direction: column; align-items: center;
+        }
+        .card {
+            background: rgba(255, 255, 255, 0.95); color: #333; padding: 25px;
+            border-radius: 15px; border-top: 8px solid #84bd00; width: 400px;
+            pointer-events: auto; box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+            display: none; transition: all 0.3s;
+        }
+        .card.active { display: block; animation: slideIn 0.5s ease-out; }
+        @keyframes slideIn { from { transform: translateY(50px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+        h2 { color: #84bd00; margin-top: 0; }
+        ul { padding-left: 20px; line-height: 1.6; }
+        select { width: 100%; padding: 10px; margin-top: 15px; border-radius: 5px; cursor: pointer; }
+        .feedback { font-weight: bold; margin-top: 10px; text-align: center; height: 20px; }
+    </style>
+</head>
+<body>
+    <canvas id="gpuCanvas"></canvas>
+    
+    <div id="ui-layer">
+        <h1 style="color: #84bd00; text-shadow: 2px 2px 4px rgba(0,0,0,0.5);">MÁS FONOAUDIOLOGÍA - Juego de Pistas</h1>
+        <p>Haz clic en los puntos brillantes de la pantalla para revelar pistas.</p>
+        
+        <div id="pistaCard" class="card">
+            <h2>Pistas</h2>
+            <ul id="pistaLista"></ul>
+            <select id="opcionesRespuesta">
+                <option value="">¿Quién es?...</option>
+            </select>
+            <div id="feedback" class="feedback"></div>
+        </div>
+    </div>
+
+    <script type="module">
+        // Datos extraídos del documento PDF "Juego de pistas 4" [cite: 8-169]
+        const db = [
+            { r: "Rana", p: ["Es un animal", "Vive en el pantano", "Lengua larga y pegajosa", "Le gusta saltar", "Empieza con R"] },
+            { r: "Pavo", p: ["Es un animal", "Vive en la granja", "Tiene gran plumaje", "Sin plumas en cuello/cabeza", "Empieza con P"] },
+            { r: "Serpiente", p: ["Es un animal", "No tiene patas", "Larga y angosta", "Se arrastra", "Empieza con S"] },
+            { r: "Almohada", p: ["Es un objeto", "En el dormitorio", "La ocupas al dormir", "Es blanda", "Empieza con A"] },
+            { r: "Vaso", p: ["Es un objeto", "En la cocina", "Transparente", "Sirve para beber", "Empieza con V"] },
+            { r: "Delantal", p: ["Prenda de vestir", "Tiene bolsillos", "Se usa para cocinar", "Evita manchar ropa", "Empieza con D"] },
+            { r: "Mariposa", p: ["Es un insecto", "Muchos colores", "Bellas alas", "Empieza con M"] },
+            { r: "Pastel", p: ["Es un alimento", "Es dulce", "Tiene capas", "En cumpleaños", "Empieza con P"] },
+            { r: "Yogur", p: ["Alimento", "Proviene de leche", "Cremoso", "Empieza con Y"] },
+            { r: "Pulpo", p: ["Animal", "Vive en el mar", "Gran cabeza", "8 tentáculos", "Empieza con P"] },
+            { r: "Globo", p: ["Objeto", "Muchos colores", "Se infla", "En cumpleaños", "Empieza con G"] },
+            { r: "Pez", p: ["Animal", "Vive en el mar", "Es pequeño", "Tiene escamas", "Empieza con P"] },
+            { r: "Miel", p: ["Alimento", "Amarilla", "Dulce", "Producido por abejas", "Empieza con M"] },
+            { r: "Serrucho", p: ["Herramienta", "Dientes filosos", "Corta madera", "Empieza con S"] },
+            { r: "Frutilla", p: ["Fruta", "Dulce y roja", "Semillas en exterior", "Empieza con F"] },
+            { r: "Oso perezoso", p: ["Animal", "Vive en la selva", "Come hojas", "Se mueve muy lento"] }
+        ];
+
+        let indexActual = -1;
+
+        // --- WEB GPU SETUP ---
+        if (!navigator.gpu) { alert("WebGPU no es compatible"); }
+        const canvas = document.getElementById('gpuCanvas');
+        const adapter = await navigator.gpu.requestAdapter();
+        const device = await adapter.requestDevice();
+        const context = canvas.getContext('webgpu');
+        const format = navigator.gpu.getPreferredCanvasFormat();
+        context.configure({ device, format });
+
+        const shaderCode = `
+            struct Uniforms { time : f32 };
+            @group(0) @binding(0) var<uniform> uni : Uniforms;
+
+            @vertex
+            fn v_main(@builtin(vertex_index) idx : u32) -> @builtin(position) vec4f {
+                var pos = array<vec2f, 4>(vec2f(-1,-1), vec2f(1,-1), vec2f(-1,1), vec2f(1,1));
+                return vec4f(pos[idx], 0.0, 1.0);
+            }
+
+            @fragment
+            fn f_main(@builtin(position) pos : vec4f) -> @location(0) vec4f {
+                let uv = pos.xy / vec2f(800.0, 600.0);
+                let color = 0.5 + 0.5 * cos(uni.time + uv.xyx + vec3f(0, 2, 4));
+                return vec4f(color * 0.2, 1.0); // Fondo sutil animado
+            }
+        `;
+
+        const module = device.createShaderModule({ code: shaderCode });
+        const pipeline = device.createRenderPipeline({
+            layout: 'auto',
+            vertex: { module, entryPoint: 'v_main' },
+            fragment: { module, entryPoint: 'f_main', targets: [{ format }] },
+            primitive: { topology: 'triangle-strip' }
+        });
+
+        const uniBuffer = device.createBuffer({ size: 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        const bindGroup = device.createBindGroup({
+            layout: pipeline.getBindGroupLayout(0),
+            entries: [{ binding: 0, resource: { buffer: uniBuffer } }]
+        });
+
+        // --- LÓGICA DEL JUEGO ---
+        function poblarOpciones() {
+            const select = document.getElementById('opcionesRespuesta');
+            const respuestas = db.map(item => item.r).sort();
+            respuestas.forEach(res => {
+                const opt = document.createElement('option');
+                opt.value = res;
+                opt.textContent = res;
+                select.appendChild(opt);
+            });
+        }
+
+        function mostrarPista() {
+            indexActual = Math.floor(Math.random() * db.length);
+            const card = document.getElementById('pistaCard');
+            const lista = document.getElementById('pistaLista');
+            const feedback = document.getElementById('feedback');
+            
+            lista.innerHTML = "";
+            feedback.textContent = "";
+            db[indexActual].p.forEach(pista => {
+                const li = document.createElement('li');
+                li.textContent = pista;
+                lista.appendChild(li);
+            });
+            
+            card.className = "card active";
+        }
+
+        document.getElementById('opcionesRespuesta').addEventListener('change', (e) => {
+            const feedback = document.getElementById('feedback');
+            if (e.target.value === db[indexActual].r) {
+                feedback.textContent = "¡EXCELENTE! 🎉";
+                feedback.style.color = "#84bd00";
+                setTimeout(() => {
+                    document.getElementById('pistaCard').className = "card";
+                    e.target.value = "";
+                }, 2000);
+            } else if (e.target.value !== "") {
+                feedback.textContent = "Sigue intentando...";
+                feedback.style.color = "red";
+            }
+        });
+
+        canvas.addEventListener('mousedown', mostrarPista);
+
+        function render(time) {
+            device.queue.writeBuffer(uniBuffer, 0, new Float32Array([time / 1000]));
+            const encoder = device.createCommandEncoder();
+            const pass = encoder.beginRenderPass({
+                colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: 'clear', clearValue: [0,0,0,1], storeOp: 'store' }]
+            });
+            pass.setPipeline(pipeline);
+            pass.setBindGroup(0, bindGroup);
+            pass.draw(4);
+            pass.end();
+            device.queue.submit([encoder.finish()]);
+            requestAnimationFrame(render);
+        }
+
+        poblarOpciones();
+        requestAnimationFrame(render);
+    </script>
+</body>
+</html>
